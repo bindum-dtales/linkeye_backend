@@ -1,0 +1,43 @@
+{
+  "name": "linkeye-docs-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "dev": "node --import tsx --watch --env-file=.env src/server.ts",
+    "build": "tsc",
+    "start": "node --env-file-if-exists=.env dist/src/server.js",
+    "typecheck": "tsc --noEmit",
+    "import-docs": "node --import tsx --env-file=.env scripts/import-docs.ts",
+    "create-admin": "node --import tsx --env-file=.env scripts/create-admin.ts",
+    "test": "node --import tsx --env-file=.env --test test/api.test.ts"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.114.0",
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.0.1",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "markdown-it": "^14.1.0",
+    "markdown-it-anchor": "^9.2.0",
+    "multer": "^2.0.2",
+    "sanitize-html": "^2.17.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.3",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/markdown-it": "^14.1.2",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^22.15.0",
+    "@types/sanitize-html": "^2.16.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.9.2"
+  }
+}
