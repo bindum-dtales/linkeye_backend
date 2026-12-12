@@ -10,6 +10,8 @@ import { docsRouter } from './routes/docs.ts'
 import { mediaRouter } from './routes/media.ts'
 import { searchRouter } from './routes/search.ts'
 import { releaseNotesRouter } from './routes/releaseNotes.ts'
+import { spacesRouter } from './routes/spaces.ts'
+import { databaseReachable } from './lib/db.ts'
 
 export function createApp(): Express {
   const app = express()
@@ -28,13 +30,37 @@ export function createApp(): Express {
       credentials: true,
     }),
   )
-  app.use(express.json({ limit: '2mb' }))
-  app.use(express.urlencoded({ extended: false, limit: '1mb' }))
-  app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: true, legacyHeaders: false }))
+  // Liveness for monitors and the reverse proxy. Registered before the rate
+  // limiter (an uptime monitor must never be throttled into a false alarm)
+  // and, like every route, before the 404 catch-all. The database check is
+  // time-boxed and cached in databaseReachable(); the body names no host, key
+  // or error text. 503 when the database is unreachable, so a monitor sees a
+  // dependency outage that /api/health (process liveness only) would hide.
+  app.get('/health', async (_req, res) => {
+    const database = (await databaseReachable()) ? 'ok' : 'unavailable'
+    res
+      .status(database === 'ok' ? 200 : 503)
+      .set('Cache-Control', 'no-store')
+      .json({
+        success: database === 'ok',
+        data: {
+          status: database === 'ok' ? 'ok' : 'degraded',
+          environment: env.NODE_ENV,
+          timestamp: new Date().toISOString(),
+          uptime: Math.round(process.uptime()),
+          database,
+        },
+      })
+  })
 
+  // Unchanged contract: process liveness only, never touches the database.
   app.get('/api/health', (_req, res) => {
     res.json({ success: true, data: { status: 'ok', uptime: process.uptime() } })
   })
+
+  app.use(express.json({ limit: '2mb' }))
+  app.use(express.urlencoded({ extended: false, limit: '1mb' }))
+  app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: true, legacyHeaders: false }))
 
   // Uploaded files share the API's origin. An SVG (or an HTML/JS file with a
   // spoofed MIME type) opened directly must not run script there, where it
@@ -59,6 +85,7 @@ export function createApp(): Express {
   app.use('/api/media', mediaRouter)
   app.use('/api/search', searchRouter)
   app.use('/api/release-notes', releaseNotesRouter)
+  app.use('/api/spaces', spacesRouter)
 
   app.use(notFoundHandler)
   app.use(errorHandler)

@@ -22,58 +22,12 @@
 import { db, maybe } from '../src/lib/db.ts'
 import type { DocNode } from '../src/lib/types.ts'
 import { createNode, publishNode } from '../src/services/docs.ts'
+import { SPACE_SCAFFOLD, type SpaceScaffold } from '../src/lib/spaces.ts'
 
-interface Spec {
-  slug: string
-  title: string
-  description?: string
-  children?: Spec[]
-}
+type Spec = SpaceScaffold
 
-const SPACES: Spec[] = [
-  {
-    slug: 'neo',
-    title: 'Neo',
-    children: [
-      { slug: 'v1', title: 'V1' },
-      { slug: 'v2', title: 'V2' },
-    ],
-  },
-  { slug: 'siteintel', title: 'SiteIntel' },
-  {
-    slug: 'matrix',
-    title: 'Matrix',
-    description:
-      'A complete guide to using LinkEye Matrix. Learn how to navigate the platform, manage operations, monitor your network, work with AI agents and perform key administrative tasks.',
-    children: [
-      {
-        slug: 'getting-started',
-        title: 'Getting Started',
-        description: 'Access the platform, set up authentication and learn the basics.',
-      },
-      {
-        slug: 'navigating-the-platform',
-        title: 'Navigating the Platform',
-        description: 'Understand the user interface, top bar, left menu, search and platform settings.',
-      },
-      {
-        slug: 'command-center',
-        title: 'Command Center',
-        description: 'Get a consolidated view of your network and operational health.',
-      },
-      { slug: 'operations', title: 'Operations' },
-      { slug: 'assets', title: 'Assets' },
-      { slug: 'configuration', title: 'Configuration' },
-      { slug: 'security-audit', title: 'Security Audit' },
-      { slug: 'network-policies', title: 'Network Policies' },
-      { slug: 'connectivity', title: 'Connectivity' },
-      { slug: 'agentic-netops', title: 'Agentic NetOps' },
-      { slug: 'administration', title: 'Administration' },
-      { slug: 'common-tasks', title: 'Common Tasks' },
-      { slug: 'troubleshooting-and-faq', title: 'Troubleshooting and FAQ' },
-    ],
-  },
-]
+/** Shared with the API's placeholder tree, so the two can never drift. */
+const SPACES: readonly Spec[] = SPACE_SCAFFOLD
 
 const dryRun = process.argv.includes('--dry-run')
 let createdCount = 0

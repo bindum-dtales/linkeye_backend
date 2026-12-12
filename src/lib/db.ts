@@ -108,6 +108,26 @@ export async function probeDatabase(): Promise<boolean> {
   return false
 }
 
+/**
+ * Health-check probe: can this process read from the database right now?
+ * Time-boxed so a hung connection cannot hang the health endpoint, and cached
+ * briefly so the endpoint cannot be used to hammer the database. Returns only
+ * a boolean — callers must not surface the host or the error text publicly.
+ */
+let lastCheck: { at: number; ok: boolean } | undefined
+export async function databaseReachable(timeoutMs = 3000, cacheMs = 10_000): Promise<boolean> {
+  if (lastCheck && Date.now() - lastCheck.at < cacheMs) return lastCheck.ok
+  let reachable = false
+  try {
+    const { error } = await db.from('DocNode').select('id').limit(1).abortSignal(AbortSignal.timeout(timeoutMs))
+    reachable = !error
+  } catch {
+    reachable = false
+  }
+  lastCheck = { at: Date.now(), ok: reachable }
+  return reachable
+}
+
 /** A query that may legitimately match nothing. */
 export async function maybe<T>(query: PromiseLike<Result<T>>): Promise<T | null> {
   const { data, error } = await query

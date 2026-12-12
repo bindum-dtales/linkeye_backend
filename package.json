@@ -14,7 +14,8 @@
     "import-docs": "node --import tsx --env-file=.env scripts/import-docs.ts",
     "create-admin": "node --import tsx --env-file=.env scripts/create-admin.ts",
     "ensure-spaces": "node --import tsx --env-file=.env scripts/ensure-spaces.ts",
-    "test": "node --import tsx --env-file=.env --test test/api.test.ts"
+    "test": "node --import tsx --env-file=.env --test test/api.test.ts",
+    "test:unit": "node --import tsx --test test/spaces.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.114.0",

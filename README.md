@@ -18,7 +18,9 @@ npm run import-docs           # loads the real linkeye-docs content + admin user
 npm run dev                   # http://localhost:4000
 ```
 
-Verify: `curl localhost:4000/api/health` → `{"success":true,...}`.
+Verify: `curl localhost:4000/health` → `{"success":true,"data":{"status":"ok","environment":...,"database":"ok"}}`
+(503 with `"database":"unavailable"` when Supabase is unreachable). `GET /api/health` is kept
+unchanged: process liveness only, no database check.
 
 ### Commands
 
@@ -331,6 +333,26 @@ body into `Revision`.
 
 ---
 
+## Product spaces
+
+Each product's documentation is the subtree under a reserved root (see
+`src/lib/spaces.ts`): `neo-v1` → `/docs/neo/v1`, `neo-v2` → `/docs/neo/v2`,
+`siteintel` → `/docs/siteintel`, `matrix` → `/docs/matrix`; everything else at
+the docs root is the legacy Neo User Guide (`neo-guide`).
+
+```
+GET /api/spaces            every space with pageCount / empty / placeholder
+GET /api/spaces/:space     { space, root, tree, byPath, foldersByPath, flat, searchEntries, empty }
+```
+
+A space response contains nothing from any other space; prev/next never
+crosses a space boundary; `GET /api/search?space=matrix` scopes search the same
+way. Folders the portal expects (`SPACE_SCAFFOLD`, including the 13 Matrix
+groups in order) that are not in the database yet — or not yet published — are
+returned as empty folders with `placeholder: true` and `id: "placeholder:<path>"`,
+also via `GET /api/docs/<path>`. They are never written to the database;
+`npm run ensure-spaces` creates the real folders.
+
 ## Search
 
 ```http
@@ -488,6 +510,9 @@ test/api.test.ts            End-to-end suite
 ---
 
 ## Tests
+
+`npm run test:unit` — product-space isolation, Matrix scaffolding and draft
+visibility on fixture rows. Needs no database and no `.env`.
 
 ```bash
 npm test

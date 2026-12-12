@@ -14,7 +14,15 @@ import { byParent, db, iso, many, maybe, newId, now, one } from '../lib/db.ts'
 import type { DocNode, Json, NodeType, Status } from '../lib/types.ts'
 import { ApiError } from '../lib/errors.ts'
 import { collectHeadings, renderMarkdown, slugify, toPlainText } from '../lib/markdown.ts'
-import { RESERVED_ROOT_SLUGS, spaceOf, type SpaceId } from '../lib/spaces.ts'
+import {
+  RESERVED_ROOT_SLUGS,
+  SPACES,
+  SPACE_SCAFFOLD,
+  spaceOf,
+  type Space,
+  type SpaceId,
+  type SpaceScaffold,
+} from '../lib/spaces.ts'
 
 export const ROOT_PATH = '/docs'
 
@@ -49,6 +57,13 @@ export interface SerializedNode {
   draft?: { title: string; description: string; content: string; html: string; metadata: Json | null }
   /** Folders only: true when the folder carries an index body of its own. */
   hasIndex?: boolean
+  /**
+   * True for a product-space folder that the API synthesised because it does
+   * not exist (or is not yet published) in the database. It has no id in the
+   * table, no body and no children of its own; the frontend renders its empty
+   * state. See SPACE_SCAFFOLD in src/lib/spaces.ts.
+   */
+  placeholder?: boolean
   content?: string
   html?: string
   breadcrumb?: Crumb[]
@@ -585,7 +600,11 @@ export interface DocIndex {
  * page by path to get its HTML.
  */
 export async function buildIndex(opts: TreeOpts = {}): Promise<DocIndex> {
-  const all = await loadAll()
+  return indexFrom(await loadAll(), opts)
+}
+
+/** Pure half of `buildIndex`: the index for an already-loaded set of rows. */
+export function indexFrom(all: DocNode[], opts: TreeOpts = {}): DocIndex {
   const byParent = assemble(all, opts)
 
   const byPath: Record<string, SerializedNode> = {}
@@ -649,15 +668,19 @@ export async function getNode(
     ? await maybe<DocNode>(db.from('DocNode').select('*').eq('id', key.id).maybeSingle())
     : await maybe<DocNode>(db.from('DocNode').select('*').eq('path', key.path!).maybeSingle())
 
-  if (!node || (!opts.includeDrafts && node.status !== 'PUBLISHED')) {
-    throw ApiError.notFound('DOCUMENT_NOT_FOUND', 'Documentation page not found')
-  }
-
+  const visible = node && (opts.includeDrafts || node.status === 'PUBLISHED')
   const index = await buildIndex(opts)
-  const meta = index.byPath[node.path] ?? index.foldersByPath[node.path]
+  const meta = visible ? (index.byPath[node.path] ?? index.foldersByPath[node.path]) : undefined
   // buildIndex drops a node whose ancestors are drafts; such a node is
   // unreachable in the portal and must not be readable by direct path either.
-  if (!meta) throw ApiError.notFound('DOCUMENT_NOT_FOUND', 'Documentation page not found')
+  if (!node || !meta) {
+    // A product-space folder that has not been created (or published) yet is
+    // served as an empty placeholder, so `/docs/matrix` renders its navigation
+    // instead of a 404 before any Matrix content exists.
+    const placeholder = key.path ? placeholderAt(index, key.path) : undefined
+    if (placeholder) return placeholder
+    throw ApiError.notFound('DOCUMENT_NOT_FOUND', 'Documentation page not found')
+  }
 
   const full = serialize(node, { drafts: opts.includeDrafts })
   full.breadcrumb = meta.breadcrumb ?? [{ label: 'Documentation', href: ROOT_PATH }, { label: node.title }]
@@ -665,6 +688,179 @@ export async function getNode(
   if (meta.next) full.next = meta.next
   if (meta.children) full.children = meta.children
   return full
+}
+
+/* ------------------------------------------------------------------ spaces */
+
+/** Stable timestamp for synthesised folders: they were never written. */
+const PLACEHOLDER_STAMP = new Date(0).toISOString()
+
+function placeholderNode(spec: SpaceScaffold, parentPath: string, order: number, crumbs: Crumb[]): SerializedNode {
+  const path = `${parentPath}/${spec.slug}`
+  const node: SerializedNode = {
+    id: `placeholder:${path}`,
+    kind: 'folder',
+    parentId: null,
+    slug: spec.slug,
+    path,
+    title: spec.title,
+    ...(spec.description ? { description: spec.description } : {}),
+    order,
+    status: 'PUBLISHED',
+    version: 0,
+    metadata: null,
+    publishedAt: null,
+    createdAt: PLACEHOLDER_STAMP,
+    updatedAt: PLACEHOLDER_STAMP,
+    headings: [],
+    hasDraft: false,
+    hasIndex: false,
+    placeholder: true,
+    breadcrumb: [...crumbs, { label: spec.title }],
+  }
+  const childCrumbs = [...crumbs, { label: spec.title, href: path }]
+  node.children = (spec.children ?? []).map((c, i) => placeholderNode(c, path, i, childCrumbs))
+  return node
+}
+
+/**
+ * The visible children of a folder, with any scaffold folder that is missing
+ * from them appended as a placeholder, in scaffold order. Real nodes always
+ * win and keep the order editors gave them.
+ */
+function withScaffold(
+  real: SerializedNode[],
+  scaffold: readonly SpaceScaffold[],
+  parentPath: string,
+  crumbs: Crumb[],
+): SerializedNode[] {
+  const present = new Set(real.map((n) => n.slug))
+  const missing = scaffold.filter((s) => !present.has(s.slug))
+  const children = real.map((child): SerializedNode => {
+    const spec = scaffold.find((s) => s.slug === child.slug)
+    if (!spec?.children?.length || child.kind !== 'folder') return child
+    const childCrumbs = [...crumbs, { label: child.title, href: child.path }]
+    return { ...child, children: withScaffold(child.children ?? [], spec.children, child.path, childCrumbs) }
+  })
+  return [
+    ...children,
+    ...missing.map((spec, i) => placeholderNode(spec, parentPath, children.length + i, crumbs)),
+  ]
+}
+
+const ROOT_CRUMBS: Crumb[] = [{ label: 'Documentation', href: ROOT_PATH }]
+
+/** The scaffold entry at a path (`/docs/matrix/operations`), if there is one. */
+function scaffoldAt(path: string): { spec: SpaceScaffold; trail: SpaceScaffold[] } | undefined {
+  const segments = path.slice(ROOT_PATH.length + 1).split('/').filter(Boolean)
+  let level: readonly SpaceScaffold[] = SPACE_SCAFFOLD
+  const trail: SpaceScaffold[] = []
+  for (const segment of segments) {
+    const spec = level.find((s) => s.slug === segment)
+    if (!spec) return undefined
+    trail.push(spec)
+    level = spec.children ?? []
+  }
+  const spec = trail.at(-1)
+  return spec ? { spec, trail } : undefined
+}
+
+/**
+ * The folder at `path` from the merged (real + placeholder) space tree, when
+ * the path is part of the scaffold and has no visible database node.
+ */
+export function placeholderAt(index: DocIndex, path: string): SerializedNode | undefined {
+  const found = scaffoldAt(path)
+  if (!found) return undefined
+  // Walk down the merged tree from the top-level scaffold entry.
+  const top = found.trail[0]!
+  const topPath = `${ROOT_PATH}/${top.slug}`
+  const real = index.foldersByPath[topPath]
+  let cursor: SerializedNode | undefined = real
+    ? { ...real, children: withScaffold(real.children ?? [], top.children ?? [], topPath, [...ROOT_CRUMBS, { label: real.title, href: topPath }]) }
+    : placeholderNode(top, ROOT_PATH, SPACE_SCAFFOLD.indexOf(top), ROOT_CRUMBS)
+  for (const spec of found.trail.slice(1)) cursor = cursor?.children?.find((c) => c.slug === spec.slug)
+  return cursor?.placeholder ? cursor : undefined
+}
+
+export interface SpaceIndex {
+  space: Space
+  /**
+   * The space's root folder (`/docs/matrix`). Absent for the legacy Neo User
+   * Guide, which has no single root. `placeholder: true` when synthesised.
+   */
+  root?: SerializedNode
+  /** Top-level navigation of the space: the root folder's children. */
+  tree: SerializedNode[]
+  byPath: Record<string, SerializedNode>
+  foldersByPath: Record<string, SerializedNode>
+  /** Reading order of the space's pages; prev/next never leaves it. */
+  flat: NavRef[]
+  searchEntries: DocIndex['searchEntries']
+  /** True when the space holds no readable pages yet. */
+  empty: boolean
+}
+
+/**
+ * One product space, isolated from every other: only nodes whose path lies in
+ * the space appear, and scaffold folders that do not exist yet are filled in
+ * as empty placeholders so the navigation is complete from day one.
+ */
+export function spaceIndexFrom(index: DocIndex, space: Space): SpaceIndex {
+  const inSpace = (path: string) => spaceOf(path)?.id === space.id
+  const pick = <T>(record: Record<string, T>) =>
+    Object.fromEntries(Object.entries(record).filter(([path]) => inSpace(path)))
+
+  let root: SerializedNode | undefined
+  let tree: SerializedNode[]
+  if (space.root) {
+    const found = scaffoldAt(space.root)
+    const real = index.foldersByPath[space.root]
+    // Ancestors of the root (`Documentation`, `Neo` for /docs/neo/v1), linked.
+    const ancestors: Crumb[] = [
+      ...ROOT_CRUMBS,
+      ...(found?.trail.slice(0, -1) ?? []).map((s, i, all) => ({
+        label: index.foldersByPath[`${ROOT_PATH}/${all.slice(0, i + 1).map((x) => x.slug).join('/')}`]?.title ?? s.title,
+        href: `${ROOT_PATH}/${all.slice(0, i + 1).map((x) => x.slug).join('/')}`,
+      })),
+    ]
+    const parentPath = space.root.slice(0, space.root.lastIndexOf('/'))
+    if (real) {
+      const childCrumbs = [...ancestors, { label: real.title, href: real.path }]
+      root = { ...real, children: withScaffold(real.children ?? [], found?.spec.children ?? [], real.path, childCrumbs) }
+    } else if (found) {
+      root = placeholderNode(found.spec, parentPath, 0, ancestors)
+    }
+    tree = root?.children ?? []
+  } else {
+    tree = index.tree.filter((n) => inSpace(n.path))
+  }
+
+  const byPath = pick(index.byPath)
+  return {
+    space,
+    ...(root ? { root } : {}),
+    tree,
+    byPath,
+    foldersByPath: pick(index.foldersByPath),
+    flat: index.flat.filter((ref) => inSpace(ref.path)),
+    searchEntries: index.searchEntries.filter((e) => e.space === space.id),
+    empty: Object.keys(byPath).length === 0,
+  }
+}
+
+export async function spaceIndex(spaceId: SpaceId, opts: TreeOpts = {}): Promise<SpaceIndex> {
+  const space = SPACES.find((s) => s.id === spaceId)!
+  return spaceIndexFrom(await buildIndex(opts), space)
+}
+
+/** Every space with a page count, for the portal's product switcher. */
+export async function listSpaces(opts: TreeOpts = {}) {
+  const index = await buildIndex(opts)
+  return SPACES.map((space) => {
+    const s = spaceIndexFrom(index, space)
+    return { ...space, pageCount: Object.keys(s.byPath).length, empty: s.empty, placeholder: Boolean(s.root?.placeholder) }
+  })
 }
 
 /* ------------------------------------------------------------------ search */
