@@ -16,7 +16,13 @@ const input = z.object({
   releasedAt: z.coerce.date().optional(),
   content: z.string().default(''),
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
+  /** Null clears it: a portal-wide note that belongs to no single product. */
+  product: z.enum(['neo', 'siteintel', 'matrix']).nullish(),
+  productVersion: z.string().trim().max(50).nullish(),
 })
+
+/** Empty strings from a form mean "none", never a version literally called "". */
+const orNull = (value: string | null | undefined) => (value ? value : null)
 
 async function uniqueSlug(base: string, excludeId?: string): Promise<string> {
   const root = slugify(base) || 'release'
@@ -32,17 +38,20 @@ async function uniqueSlug(base: string, excludeId?: string): Promise<string> {
 releaseNotesRouter.get(
   '/',
   optionalAuth,
-  handler(async (req, res) =>
-    ok(
-      res,
-      await many<ReleaseNote>(
-        (req.user
-          ? db.from('ReleaseNote').select('*')
-          : db.from('ReleaseNote').select('*').eq('status', 'PUBLISHED')
-        ).order('releasedAt', { ascending: false }),
-      ),
-    ),
-  ),
+  handler(async (req, res) => {
+    const { product, productVersion } = z
+      .object({
+        product: z.enum(['neo', 'siteintel', 'matrix']).optional(),
+        productVersion: z.string().max(50).optional(),
+      })
+      .parse(req.query)
+
+    let q = db.from('ReleaseNote').select('*')
+    if (!req.user) q = q.eq('status', 'PUBLISHED')
+    if (product) q = q.eq('product', product)
+    if (productVersion) q = q.eq('productVersion', productVersion)
+    return ok(res, await many<ReleaseNote>(q.order('releasedAt', { ascending: false })))
+  }),
 )
 
 releaseNotesRouter.get(
@@ -79,6 +88,8 @@ releaseNotesRouter.post(
           html: renderMarkdown(body.content),
           status: body.status ?? 'DRAFT',
           publishedAt: body.status === 'PUBLISHED' ? stamp : null,
+          product: body.product ?? null,
+          productVersion: orNull(body.productVersion),
           createdAt: stamp,
           updatedAt: stamp,
         })
@@ -109,6 +120,8 @@ releaseNotesRouter.put(
           ...(body.releasedAt !== undefined ? { releasedAt: body.releasedAt.toISOString() } : {}),
           ...(body.slug !== undefined ? { slug: await uniqueSlug(body.slug, existing.id) } : {}),
           ...(body.content !== undefined ? { content: body.content, html: renderMarkdown(body.content) } : {}),
+          ...(body.product !== undefined ? { product: body.product ?? null } : {}),
+          ...(body.productVersion !== undefined ? { productVersion: orNull(body.productVersion) } : {}),
           ...(body.status !== undefined
             ? { status: body.status, publishedAt: body.status === 'PUBLISHED' ? (existing.publishedAt ?? now()) : null }
             : {}),

@@ -1,0 +1,33 @@
+-- Drafted `metadata` for DocNode. Additive and re-runnable.
+--
+-- Run in: Supabase Dashboard -> SQL Editor -> New query -> Run.
+--
+-- Nothing is dropped, renamed or rewritten. One nullable column is added if it
+-- is absent, so every existing documentation row keeps its current values and
+-- reads exactly as before. Running this twice is a no-op.
+--
+-- Why
+-- ---
+-- `metadata` was the one editorial field that bypassed the draft/publish
+-- workflow: `updateNode` wrote it straight to the live column whatever the
+-- node's status, so an edit to it reached readers on Save rather than on
+-- Publish. That was harmless while nothing in the CMS edited metadata, and it
+-- stops being harmless now that the Documentation Home page keeps its eyebrow
+-- and its section-list heading there. This column gives metadata the same
+-- parking space the other editorial fields already have.
+--
+-- Column semantics after this migration:
+--
+--   metadata
+--       The PUBLISHED value, exactly as before. `GET /api/docs/*` serves this
+--       to an anonymous reader, so the public API contract is unchanged.
+--
+--   draftMetadata
+--       Pending edits to a PUBLISHED node's metadata, visible only to a
+--       signed-in editor. NULL when nothing is pending. Covered by the
+--       existing `hasDraft` flag, so no second flag and no second workflow.
+--
+-- A node whose status is still DRAFT never uses this column: it is not public
+-- at all, so its live metadata is its draft.
+
+ALTER TABLE "DocNode" ADD COLUMN IF NOT EXISTS "draftMetadata" JSONB;

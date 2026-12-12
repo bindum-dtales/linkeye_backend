@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "import-docs": "node --import tsx --env-file=.env scripts/import-docs.ts",
     "create-admin": "node --import tsx --env-file=.env scripts/create-admin.ts",
+    "ensure-spaces": "node --import tsx --env-file=.env scripts/ensure-spaces.ts",
     "test": "node --import tsx --env-file=.env --test test/api.test.ts"
   },
   "dependencies": {

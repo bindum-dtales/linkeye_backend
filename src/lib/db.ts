@@ -38,7 +38,7 @@ export function iso(value: string | null | undefined): string | null {
   return new Date(stamped).toISOString()
 }
 
-type Result<T> = { data: T | null; error: { message: string; code?: string } | null }
+type Result<T> = { data: T | null; error: { message: string; code?: string; details?: string } | null }
 
 /**
  * A driver-level failure, carrying the Postgres SQLSTATE so the error
@@ -55,8 +55,11 @@ export class DbError extends Error {
   }
 }
 
-function fail(error: { message: string; code?: string }): never {
-  throw new DbError(error.code, error.message)
+function fail(error: { message: string; code?: string; details?: string }): never {
+  // A network failure reads only "TypeError: fetch failed"; the real reason
+  // (e.g. `getaddrinfo ENOTFOUND <host>`) is in details. Hostnames only, no keys.
+  const cause = /Caused by: [^\n]*/.exec(error.details ?? '')?.[0]
+  throw new DbError(error.code, cause ? `${error.message} (${cause})` : error.message)
 }
 
 /** A query that may legitimately match nothing. */

@@ -14,6 +14,7 @@ import { byParent, db, iso, many, maybe, newId, now, one } from '../lib/db.ts'
 import type { DocNode, Json, NodeType, Status } from '../lib/types.ts'
 import { ApiError } from '../lib/errors.ts'
 import { collectHeadings, renderMarkdown, slugify, toPlainText } from '../lib/markdown.ts'
+import { RESERVED_ROOT_SLUGS, spaceOf, type SpaceId } from '../lib/spaces.ts'
 
 export const ROOT_PATH = '/docs'
 
@@ -45,7 +46,7 @@ export interface SerializedNode {
    * (`drafts: true`) and only while `hasDraft` — an anonymous reader never
    * sees this key, so the public payload is byte-for-byte what it always was.
    */
-  draft?: { title: string; description: string; content: string; html: string }
+  draft?: { title: string; description: string; content: string; html: string; metadata: Json | null }
   /** Folders only: true when the folder carries an index body of its own. */
   hasIndex?: boolean
   content?: string
@@ -91,6 +92,7 @@ export function serialize(node: DocNode, opts: { body?: boolean; drafts?: boolea
         description: node.draftDescription ?? '',
         content: node.draftContent ?? '',
         html: node.draftHtml ?? '',
+        metadata: node.draftMetadata ?? node.metadata ?? null,
       }
     }
   }
@@ -124,6 +126,8 @@ async function uniqueSlug(parentId: string | null, base: string, excludeId?: str
     byParent(db.from('DocNode').select('id, slug'), parentId),
   )
   const taken = new Set(siblings.filter((s) => s.id !== excludeId).map((s) => s.slug))
+  // Routed by the portal itself (e.g. /docs/release-notes), so never a node.
+  if (parentId === null) for (const reserved of RESERVED_ROOT_SLUGS) taken.add(reserved)
   if (!taken.has(root)) return root
   for (let n = 2; ; n += 1) if (!taken.has(`${root}-${n}`)) return `${root}-${n}`
 }
@@ -245,14 +249,20 @@ const NO_DRAFT = {
   draftDescription: null,
   draftContent: null,
   draftHtml: null,
+  draftMetadata: null,
   hasDraft: false,
 } as const
 
 /** The values an editor is currently working on: the draft if any, else live. */
 function workingCopy(node: DocNode) {
   return node.hasDraft
-    ? { title: node.draftTitle ?? node.title, description: node.draftDescription, content: node.draftContent }
-    : { title: node.title, description: node.description, content: node.content }
+    ? {
+        title: node.draftTitle ?? node.title,
+        description: node.draftDescription,
+        content: node.draftContent,
+        metadata: node.draftMetadata ?? node.metadata,
+      }
+    : { title: node.title, description: node.description, content: node.content, metadata: node.metadata }
 }
 
 /**
@@ -267,18 +277,23 @@ function workingCopy(node: DocNode) {
  *   DRAFT — the node is not public at all, so its live columns *are* its draft
  *     and the edit is written straight to them, exactly as before.
  *
- * `slug` and `metadata` are structural rather than editorial and stay
- * immediate in both cases: a slug change rewrites `path` across the subtree,
+ * `slug` stays immediate in both cases: it rewrites `path` across the subtree,
  * which has to stay consistent with what is already published.
+ *
+ * `metadata` used to be immediate too. It is editorial after all — the
+ * Documentation Home page keeps its eyebrow and section-list heading there —
+ * so it now follows the same rule as the text above: parked on a PUBLISHED
+ * node, written straight through on a DRAFT one.
  */
 export async function updateNode(id: string, input: NodeInput, authorId?: string) {
   const existing = await maybe<DocNode>(db.from('DocNode').select('*').eq('id', id).maybeSingle())
   if (!existing) throw ApiError.notFound('DOCUMENT_NOT_FOUND', 'Documentation node not found')
 
   const data: Record<string, unknown> = { updatedAt: now() }
-  if (input.metadata !== undefined) data.metadata = input.metadata ?? null
 
   const empty = (value: string | null | undefined) => (value ? value : null)
+  const sameJson = (a: Json | null | undefined, b: Json | null | undefined) =>
+    JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
   let contentChanged = false
 
   if (existing.status === 'PUBLISHED') {
@@ -287,13 +302,15 @@ export async function updateNode(id: string, input: NodeInput, authorId?: string
       title: input.title ?? current.title,
       description: input.description !== undefined ? empty(input.description) : empty(current.description),
       content: input.content !== undefined ? empty(input.content) : empty(current.content),
+      metadata: input.metadata !== undefined ? (input.metadata ?? null) : (current.metadata ?? null),
     }
     // An edit that lands back on the published values leaves nothing pending,
     // so the "unpublished changes" badge clears itself rather than lying.
     const differs =
       next.title !== existing.title ||
       next.description !== empty(existing.description) ||
-      next.content !== empty(existing.content)
+      next.content !== empty(existing.content) ||
+      !sameJson(next.metadata, existing.metadata)
 
     Object.assign(
       data,
@@ -303,11 +320,13 @@ export async function updateNode(id: string, input: NodeInput, authorId?: string
             draftDescription: next.description,
             draftContent: next.content,
             draftHtml: next.content ? renderMarkdown(next.content) : null,
+            draftMetadata: next.metadata,
             hasDraft: true,
           }
         : NO_DRAFT,
     )
   } else {
+    if (input.metadata !== undefined) data.metadata = input.metadata ?? null
     if (input.title !== undefined) data.title = input.title
     if (input.description !== undefined) data.description = input.description
     contentChanged = input.content !== undefined && input.content !== existing.content
@@ -371,6 +390,9 @@ export async function publishNode(id: string, authorId?: string) {
       description: node.draftDescription,
       content,
       html: content ? renderMarkdown(content) : null,
+      // `??` rather than a bare read: a node drafted before draftMetadata
+      // existed has NULL there and must keep the metadata it already has.
+      metadata: node.draftMetadata ?? node.metadata,
       version: node.version + 1,
     })
   }
@@ -399,6 +421,7 @@ export async function unpublishNode(id: string) {
       description: node.draftDescription,
       content,
       html: content ? renderMarkdown(content) : null,
+      metadata: node.draftMetadata ?? node.metadata,
     })
   }
 
@@ -545,7 +568,15 @@ export interface DocIndex {
   byPath: Record<string, SerializedNode>
   foldersByPath: Record<string, SerializedNode>
   flat: NavRef[]
-  searchEntries: { path: string; title: string; description: string; folderTitle: string; haystack: string }[]
+  searchEntries: {
+    path: string
+    title: string
+    description: string
+    folderTitle: string
+    haystack: string
+    /** The documentation space the page belongs to; absent outside any space. */
+    space?: SpaceId
+  }[]
 }
 
 /**
@@ -577,11 +608,13 @@ export async function buildIndex(opts: TreeOpts = {}): Promise<DocIndex> {
     byPath[node.path] = self
     flat.push({ title: node.title, path: node.path, folderTitle })
     const raw = bodies.get(node.id)
+    const space = spaceOf(node.path)?.id
     searchEntries.push({
       path: node.path,
       title: node.title,
       description: node.description ?? '',
       folderTitle,
+      ...(space ? { space } : {}),
       haystack: [node.title, node.description ?? '', toPlainText(raw?.html ?? ''), folderTitle]
         .join(' ')
         .toLowerCase(),
@@ -592,10 +625,16 @@ export async function buildIndex(opts: TreeOpts = {}): Promise<DocIndex> {
   const rootCrumbs: Crumb[] = [{ label: 'Documentation', href: ROOT_PATH }]
   const tree = (byParent.get(null) ?? []).map((n) => build(n, rootCrumbs, n.title))
 
+  // Prev/next never crosses from one product's documentation into another's:
+  // each space is its own reading order, so the spine is cut at every space
+  // boundary. Within the legacy guide this is the same sequence as before.
   for (let i = 0; i < flat.length; i += 1) {
     const page = byPath[flat[i]!.path]!
-    if (i > 0) page.prev = flat[i - 1]
-    if (i < flat.length - 1) page.next = flat[i + 1]
+    const space = spaceOf(page.path)?.id
+    const prev = flat[i - 1]
+    const next = flat[i + 1]
+    if (prev && spaceOf(prev.path)?.id === space) page.prev = prev
+    if (next && spaceOf(next.path)?.id === space) page.next = next
   }
 
   return { tree, byPath, foldersByPath, flat, searchEntries }
@@ -638,6 +677,16 @@ export interface SearchHit {
   path: string
   score: number
   excerpt: string
+  kind: 'folder' | 'page'
+  /** The documentation space the hit belongs to; absent for product roots. */
+  space?: SpaceId
+  /** Labels of the hit's ancestors, below `/docs`: where it lives in its tree. */
+  location: string[]
+}
+
+export interface SearchOpts extends TreeOpts {
+  /** Restrict hits to these spaces. Empty or absent searches every space. */
+  spaces?: SpaceId[]
 }
 
 /**
@@ -647,7 +696,7 @@ export interface SearchHit {
  * corpus is a single product manual. Postgres full-text is the next step if
  * ranking quality ever becomes the complaint.
  */
-export async function search(query: string, limit = 20, opts: TreeOpts = {}): Promise<SearchHit[]> {
+export async function search(query: string, limit = 20, opts: SearchOpts = {}): Promise<SearchHit[]> {
   const q = query.trim().toLowerCase()
   if (!q) return []
 
@@ -655,7 +704,13 @@ export async function search(query: string, limit = 20, opts: TreeOpts = {}): Pr
   const index = await buildIndex(opts)
   // Only nodes the portal can actually reach are searchable.
   const reachable = new Set([...Object.keys(index.byPath), ...Object.keys(index.foldersByPath)])
-  const visible = all.filter((n) => reachable.has(n.path))
+  const scoped = opts.spaces?.length ? new Set<string>(opts.spaces) : null
+  const visible = all.filter((n) => {
+    if (!reachable.has(n.path)) return false
+    if (!scoped) return true
+    const space = spaceOf(n.path)?.id
+    return space !== undefined && scoped.has(space)
+  })
   // A hit is labelled with its owning section — the parent folder's title.
   const titleById = new Map(all.map((n) => [n.id, n.title] as const))
 
@@ -684,8 +739,17 @@ export async function search(query: string, limit = 20, opts: TreeOpts = {}): Pr
       path: node.path,
       score,
       excerpt: bodyAt >= 0 ? body.slice(Math.max(0, bodyAt - 60), bodyAt + 140).trim() : body.slice(0, 160),
+      kind: node.type === 'FOLDER' ? 'folder' : 'page',
+      ...(spaceOf(node.path) ? { space: spaceOf(node.path)!.id } : {}),
+      location: locationOf(index, node.path),
     })
   }
 
   return hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, limit)
+}
+
+/** Ancestor labels of a reachable node, without the `/docs` root crumb. */
+function locationOf(index: DocIndex, path: string): string[] {
+  const meta = index.byPath[path] ?? index.foldersByPath[path]
+  return (meta?.breadcrumb ?? []).slice(1, -1).map((crumb) => crumb.label)
 }

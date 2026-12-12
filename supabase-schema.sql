@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS "DocNode" (
     "draftDescription" TEXT,
     "draftContent"     TEXT,
     "draftHtml"        TEXT,
+    -- Pending metadata rides with the same `hasDraft` flag. See
+    -- supabase-migration-02-draft-metadata.sql.
+    "draftMetadata"    JSONB,
     "hasDraft"         BOOLEAN NOT NULL DEFAULT false,
     "metadata"    JSONB,
     "version"     INTEGER NOT NULL DEFAULT 1,
@@ -106,7 +109,10 @@ CREATE TABLE IF NOT EXISTS "ReleaseNote" (
     "publishedAt" TIMESTAMP(3),
     "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt"   TIMESTAMP(3) NOT NULL,
-    CONSTRAINT "ReleaseNote_pkey" PRIMARY KEY ("id")
+    "product"        TEXT,
+    "productVersion" TEXT,
+    CONSTRAINT "ReleaseNote_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "ReleaseNote_product_check" CHECK ("product" IS NULL OR "product" IN ('neo', 'siteintel', 'matrix'))
 );
 
 /* ---------------------------------------------------------------- indexes */
@@ -123,6 +129,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS "Media_filename_key"       ON "Media"("filenam
 CREATE        INDEX IF NOT EXISTS "Media_createdAt_idx"      ON "Media"("createdAt");
 CREATE UNIQUE INDEX IF NOT EXISTS "ReleaseNote_slug_key"     ON "ReleaseNote"("slug");
 CREATE        INDEX IF NOT EXISTS "ReleaseNote_releasedAt_idx" ON "ReleaseNote"("releasedAt");
+CREATE        INDEX IF NOT EXISTS "ReleaseNote_product_idx"  ON "ReleaseNote"("product");
 
 /* ----------------------------------------------------------- foreign keys */
 

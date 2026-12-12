@@ -44,6 +44,7 @@ export interface DocNode {
   draftDescription: string | null
   draftContent: string | null
   draftHtml: string | null
+  draftMetadata: Json | null
   hasDraft: boolean
   metadata: Json | null
   version: number
@@ -88,4 +89,8 @@ export interface ReleaseNote {
   publishedAt: string | null
   createdAt: string
   updatedAt: string
+  /** Owning product (`supabase-migration-03`); null for a portal-wide note. */
+  product: 'neo' | 'siteintel' | 'matrix' | null
+  /** Version track within the product, e.g. `v1`; null when unversioned. */
+  productVersion: string | null
 }
