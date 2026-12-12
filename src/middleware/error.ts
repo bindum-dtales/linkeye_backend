@@ -43,6 +43,20 @@ export function errorHandler(
   }
 
   if (err instanceof DbError) {
+    // The database was never reached (DNS, connection, TLS, timeout): a
+    // dependency outage, not a bug in the request. The host is already logged
+    // by src/lib/db.ts; the client is told nothing more.
+    if (err.unavailable) {
+      res.status(503).set('Retry-After', '30').json({
+        success: false,
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'The documentation database is temporarily unreachable. Please retry shortly.',
+        },
+      })
+      return
+    }
+
     // 23505 unique_violation was Prisma's P2002; PGRST116 (no row for a
     // single() query) was P2025. Same status codes, same response bodies.
     if (err.code === '23505') {

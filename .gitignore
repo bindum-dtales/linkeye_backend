@@ -5,3 +5,10 @@ uploads/
 .env.*
 !.env.example
 *.log
+
+# Backups, dumps and archives must never be committed.
+*.dump
+*.sql.gz
+*.tar.gz
+*.zip
+backups/

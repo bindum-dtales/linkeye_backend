@@ -22,6 +22,15 @@ export const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, 
   auth: { persistSession: false, autoRefreshToken: false },
 })
 
+/** Host only, so it is safe to log and to include in an operator-facing probe. */
+const supabaseHost = (() => {
+  try {
+    return new URL(env.SUPABASE_URL).host
+  } catch {
+    return env.SUPABASE_URL
+  }
+})()
+
 /** Row id. The columns are plain TEXT, so any collision-free string works. */
 export const newId = (): string => crypto.randomUUID()
 
@@ -47,19 +56,56 @@ type Result<T> = { data: T | null; error: { message: string; code?: string; deta
  */
 export class DbError extends Error {
   readonly code: string | undefined
+  /**
+   * True when the request never reached Postgres at all: DNS failure, refused
+   * connection, TLS failure, timeout. Answered with 503 rather than 500.
+   */
+  readonly unavailable: boolean
 
-  constructor(code: string | undefined, message: string) {
+  constructor(code: string | undefined, message: string, unavailable = false) {
     super(message)
     this.name = 'DbError'
     this.code = code
+    this.unavailable = unavailable
   }
 }
 
-function fail(error: { message: string; code?: string; details?: string }): never {
+/**
+ * Transport-level failures. supabase-js surfaces a fetch that cannot complete
+ * as `{ message: 'TypeError: fetch failed' }` with an empty `code` — no
+ * SQLSTATE, because no statement ran.
+ */
+const TRANSPORT_FAILURE =
+  /fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|certificate|TLS|aborted|timeout/i
+
+export function fail(error: { message: string; code?: string; details?: string }): never {
   // A network failure reads only "TypeError: fetch failed"; the real reason
   // (e.g. `getaddrinfo ENOTFOUND <host>`) is in details. Hostnames only, no keys.
   const cause = /Caused by: [^\n]*/.exec(error.details ?? '')?.[0]
-  throw new DbError(error.code, cause ? `${error.message} (${cause})` : error.message)
+  const message = cause ? `${error.message} (${cause})` : error.message
+  const unavailable = !error.code && TRANSPORT_FAILURE.test(message)
+  if (unavailable) {
+    console.error(
+      `[db] Supabase unreachable at ${supabaseHost}: ${message}. ` +
+        'Check SUPABASE_URL, DNS and outbound TLS from this host.',
+    )
+  }
+  throw new DbError(error.code, message, unavailable)
+}
+
+/**
+ * Boot-time reachability probe, called from server.ts. Only logs, so a database
+ * outage is visible in `pm2 logs` the moment the process starts; it never
+ * changes what any route (including /api/health) returns.
+ */
+export async function probeDatabase(): Promise<boolean> {
+  const { error } = await db.from('DocNode').select('id').limit(1)
+  if (!error) {
+    console.log(`[db] connected to ${supabaseHost}`)
+    return true
+  }
+  console.error(`[db] NOT connected to ${supabaseHost}: ${error.message}`)
+  return false
 }
 
 /** A query that may legitimately match nothing. */

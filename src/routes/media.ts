@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { db, many, maybe, newId, now, one } from '../lib/db.ts'
+import { db, fail, maybe, newId, now, one } from '../lib/db.ts'
 import type { Media } from '../lib/types.ts'
 import { ApiError } from '../lib/errors.ts'
 import { requireAuth } from '../middleware/auth.ts'
@@ -28,7 +28,7 @@ mediaRouter.get(
     const { data, count, error } = await q
       .order('createdAt', { ascending: false })
       .range(offset, offset + limit - 1)
-    if (error) throw new Error(`Database error: ${error.message}`)
+    if (error) fail(error)
     return ok(res, { items: (data ?? []) as Media[], total: count ?? 0 })
   }),
 )

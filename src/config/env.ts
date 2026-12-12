@@ -32,6 +32,20 @@ if (!parsed.success) {
 
 const origins = parsed.data.FRONTEND_URL.split(',').map((s) => s.trim()).filter(Boolean)
 
+// Production must not boot on the placeholders from .env.example: a known JWT
+// secret lets anyone mint an admin token, and a localhost upload URL is baked
+// permanently into every Media row written while it is set.
+if (parsed.data.NODE_ENV === 'production') {
+  const problems: string[] = []
+  if (parsed.data.JWT_SECRET.length < 32 || parsed.data.JWT_SECRET.startsWith('change-me')) {
+    problems.push('  JWT_SECRET: must be a random value of at least 32 characters in production')
+  }
+  if (/\/\/(localhost|127\.0\.0\.1)([:/]|$)/.test(parsed.data.UPLOAD_BASE_URL)) {
+    problems.push('  UPLOAD_BASE_URL: must be the public API origin in production, not localhost')
+  }
+  if (problems.length) throw new Error(`Invalid production configuration:\n${problems.join('\n')}`)
+}
+
 /**
  * CORS allow-list test.
  *

@@ -51,7 +51,9 @@ docsRouter.get(
     if (query.root === 'true') q = q.is('parentId', null)
     else if (query.parentId) q = q.eq('parentId', query.parentId)
     if (query.type) q = q.eq('type', query.type)
-    const status = query.status ?? (scope(req).includeDrafts ? undefined : 'PUBLISHED')
+    // Anonymous readers only ever see PUBLISHED nodes: a `status` query param
+    // must not let them list unpublished drafts. Editors may filter freely.
+    const status = scope(req).includeDrafts ? query.status : 'PUBLISHED'
     if (status) q = q.eq('status', status)
 
     const nodes = await many<DocNode>(

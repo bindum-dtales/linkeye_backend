@@ -36,7 +36,23 @@ export function createApp(): Express {
     res.json({ success: true, data: { status: 'ok', uptime: process.uptime() } })
   })
 
-  app.use('/uploads', express.static(uploadRoot, { maxAge: '7d', index: false, dotfiles: 'deny' }))
+  // Uploaded files share the API's origin. An SVG (or an HTML/JS file with a
+  // spoofed MIME type) opened directly must not run script there, where it
+  // could call the API with an editor's cookie: `sandbox` gives every upload an
+  // opaque origin with scripts disabled. Rendering via <img> is unaffected.
+  app.use(
+    '/uploads',
+    (req, res, next) => {
+      // Chrome's PDF viewer refuses to render inside a sandboxed document.
+      if (req.path.toLowerCase().endsWith('.pdf')) return next()
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:; media-src 'self'; sandbox",
+      )
+      next()
+    },
+    express.static(uploadRoot, { maxAge: '7d', index: false, dotfiles: 'deny' }),
+  )
 
   app.use('/api/auth', authRouter)
   app.use('/api/docs', docsRouter)
